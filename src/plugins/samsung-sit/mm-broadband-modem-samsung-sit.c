@@ -418,20 +418,41 @@ sit_registration_state (const MMSitRegistration *registration)
     case 5:
         state = MM_MODEM_3GPP_REGISTRATION_STATE_ROAMING;
         break;
-    /* The s5400 firmware reports the camped state as 20, not 0 (confirmed on
-     * device 2026-08-30: stable state=20 rat=14 while camped on the home PLMN
-     * 24202 at ~-97 dBm, no reject indication), where state 0 instead means
-     * "no serving cell" (empty PLMN). Upstream dropped the promote-to-
-     * registered hack this used to extend, so name the state here instead --
-     * which also keeps a roaming subscription roaming, the reason it went. */
+    /*
+     * State 20 is an emergency-only registration, not a home one.
+     *
+     * It was read as "camped on the home PLMN" from komodo, where it is a
+     * transient the modem passes through on its way to state 1, and naming it
+     * HOME made the reported state look right there. The vendor's own name
+     * table says otherwise, and it is worth quoting exactly because the typo
+     * is theirs: libsitril.so's VoiceRegistrationStateHandler::OnResponse
+     * switches on this value through a jump table at 0xbc644 whose arm for 20
+     * yields "REGISTRED_EMERGENCY_ONLY" (the same table gives 1
+     * REGISTERED_HOME, 5 REGISTERED_ROAMING and 50 DENIED_ROAMING).
+     *
+     * Confirmed against a device the network really does hold there: on tokay
+     * with an AT&T SIM (310280) the CP sits in state 20 with rat 14 and a
+     * populated serving PLMN indefinitely, and in that state it will not
+     * create a PDN -- every bearer connect spends its 20 registration polls
+     * and gives up, and IMS provisioning is refused -- so HOME was reporting
+     * a registration that cannot carry traffic, and the one state change the
+     * network did make from it was "home -> denied".
+     *
+     * The data path never believed it anyway: the codec counts only states 1
+     * and 5 as registered, so this corrects what is reported, not what is
+     * attempted.
+     */
     case 20:
-        state = MM_MODEM_3GPP_REGISTRATION_STATE_HOME;
-        break;
     case 10:
     case 12:
     case 13:
     case 14:
         state = MM_MODEM_3GPP_REGISTRATION_STATE_EMERGENCY_ONLY;
+        break;
+    /* The same table's arm for 50 is "DENIED_ROAMING"; MM has no roaming
+     * flavour of denied, and the refusal is the part that matters. */
+    case 50:
+        state = MM_MODEM_3GPP_REGISTRATION_STATE_DENIED;
         break;
     default:
         state = MM_MODEM_3GPP_REGISTRATION_STATE_UNKNOWN;
