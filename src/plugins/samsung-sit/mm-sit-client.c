@@ -2949,6 +2949,8 @@ typedef enum {
 typedef struct {
     BootConfigStep  step;
     gchar          *software_version;
+    /* Retries spent on the current step; see boot_config_step_ready(). */
+    guint           timeouts;
 } BootConfigContext;
 
 static void
@@ -2960,6 +2962,31 @@ boot_config_context_free (BootConfigContext *ctx)
 
 static void boot_config_step (GTask *task);
 
+/*
+ * A cold CP does not answer the first ask.
+ *
+ * Measured on tokay: SET_MODEM_CONFIG (0x093f) goes unanswered at the very
+ * first attempt after ModemManager starts, and the identical request sent
+ * later is answered with status 0. Because this batch runs inside
+ * initialization, that one silence used to fail the whole modem --
+ * "couldn't start initialization: Serial command timed out", then
+ * "Fatal error: modem is unusable" -- for both stacks, so nothing on the
+ * device came up at all until something reprobed it minutes later.
+ *
+ * So a timeout retries the same step rather than ending the boot. Only a
+ * timeout: a CP that answers with a refusal has made a decision, and that
+ * still stands. Anything else is a real failure and is returned as before.
+ */
+#define BOOT_CONFIG_STEP_MAX_TIMEOUTS 5
+#define BOOT_CONFIG_STEP_RETRY_MS     1000
+
+static gboolean
+boot_config_step_retry (GTask *task)
+{
+    boot_config_step (task);
+    return G_SOURCE_REMOVE;
+}
+
 static void
 boot_config_step_ready (MMSitClient *self,
                         GAsyncResult *res,
@@ -2969,10 +2996,22 @@ boot_config_step_ready (MMSitClient *self,
     GError            *error = NULL;
 
     if (!g_task_propagate_boolean (G_TASK (res), &error)) {
+        if (g_error_matches (error, MM_SERIAL_ERROR, MM_SERIAL_ERROR_RESPONSE_TIMEOUT) &&
+            ctx->timeouts < BOOT_CONFIG_STEP_MAX_TIMEOUTS) {
+            ctx->timeouts++;
+            mm_obj_dbg (self, "boot configuration step %u went unanswered; retrying (%u/%u)",
+                        (guint) ctx->step, ctx->timeouts,
+                        (guint) BOOT_CONFIG_STEP_MAX_TIMEOUTS);
+            g_clear_error (&error);
+            g_timeout_add (BOOT_CONFIG_STEP_RETRY_MS,
+                           (GSourceFunc) boot_config_step_retry, task);
+            return;
+        }
         g_task_return_error (task, error);
         g_object_unref (task);
         return;
     }
+    ctx->timeouts = 0;
     ctx->step++;
     boot_config_step (task);
 }
