@@ -5,18 +5,28 @@
  * This replaces mm-sit-boot-parity.h, which was a generated replay of one
  * captured Android boot: 246 rows of opaque blobs, including the same request
  * repeated twenty-four times because the capture window happened to catch a
- * poll loop. What is here instead is 41 requests, each named, each justified.
+ * poll loop. What is here instead is 68 rows over 45 message ids, each named,
+ * each justified.
  *
  * Every payload was checked against five Android captures spanning two
  * baseband builds, two carriers, both stacks, and warm and cold boots. 34 of
- * the 42 message ids are byte-identical in all of them, which is why they can
- * be constants here and still be right on somebody else's SIM in another
- * country. The ones that are not constant are derived instead:
+ * the 42 message ids known then are byte-identical in all of them, which is
+ * why they can be constants here and still be right on somebody else's SIM in
+ * another country. The ones that are not constant are derived instead:
  *
  *   SET_BROADCAST_SMS_CONFIG  built from the 3GPP channel table below
  *   SET_OPEN_CARRIER_INFO     carries this SIM's MCCMNC
  *   SET_MOBILE_DATA_STATE     carries the logical stack
  *   the AIMS block            mm-sit-ims.c owns it and sends it per session
+ *
+ * A sixth capture, tokay's own Android on AT&T, was diffed against those five
+ * on 2026-11-29. It agrees on every id present in both but one -- see
+ * cfg_allow_data -- and disagrees on one payload: it sends the allowed-network
+ * bitmap as 0x000403fe where komodo sends the 0x000401f8 that
+ * cfg_set_allowed_network_type_bitmap states. That value comes from Android's
+ * carrier configuration, so it is a carrier's and not a device's; it is left
+ * alone because nothing here can derive it yet, and because the mask is wide
+ * enough to find the serving cell either way -- tokay reports LTE with it.
  *
  * Copyright (C) 2026 Trijal Saha
  */
@@ -99,6 +109,41 @@ static const guint8 cfg_set_vonr_capa[4] = { 0x01, 0x00, 0x00, 0x00 };
 static const guint8 cfg_set_allowed_network_type_bitmap[4] = { 0xf8, 0x01, 0x04, 0x00 };
 static const guint8 cfg_sit_set_gps_supl_ni_ready[2] = { 0x6b, 0x1c };
 static const guint8 cfg_set_fast_dormancy_info[4] = { 0x0a, 0x0a, 0x0a, 0x0a };
+/*
+ * ALLOW_DATA (0x0710), one byte.
+ *
+ * ProtocolNetworkBuilder::BuildAllowData(int) @0x77690 of
+ * vendor.radio.protocol.sit.stream.so: InitRequestHeader(0x710, 13), then
+ * `cset w8, eq` on `cmp w19, #1` stored to frame+0x0c. So the frame is twelve
+ * bytes of header and a single flag, set iff the argument is exactly 1 --
+ * the whole message.
+ *
+ * This is the one message id tokay's own Android sends that no komodo Android
+ * capture contains, and tokay is the device where the packet domain never
+ * registers. It goes out on the data stack three times, the first 5 ms before
+ * SET_RADIO_POWER:
+ *
+ *     +5.994  0x0710  01        <- before the radio
+ *     +5.999  SET_RADIO_POWER
+ *     +6.402  0x0710  01
+ *     +6.905  0x0710  01
+ *
+ * Its AOSP counterpart is RIL_REQUEST_ALLOW_DATA, which the framework sends
+ * true to the phone that owns mobile data and false to the others. MM does not
+ * arbitrate that way -- each stack is its own modem and may be asked to
+ * connect -- so the permission is granted on both and SET_PREFERRED_DATA_MODEM
+ * stays the thing that names the winner, which is what it already does. If a
+ * dual-SIM stack ever loses data to this, the row is the place to narrow: send
+ * it only on mm_sit_cp_data_stack_is()'s stack.
+ *
+ * Why it plausibly matters, and what would refute it: on a network with no CS
+ * domain, registering at all means attaching, and attaching means a PDN. A CP
+ * that has not been told data is permitted can only take emergency bearer
+ * services, which is reg state 20 (REGISTRED_EMERGENCY_ONLY) with the packet
+ * domain idle -- exactly what tokay reports on AT&T. A boot that still reports
+ * state 20 with this sent and answered retires the theory.
+ */
+static const guint8 cfg_allow_data[1] = { 0x01 };
 /*
  * The AIMS stack requests: byte 0 is the flag the vendor sets, byte 1 the
  * 1-based stack index, rewritten per stack in mm-sit-client.c.
@@ -196,6 +241,16 @@ static const MMSitBootRequest boot_requests[] = {
     /* primary stack only in 5/5 captures */
     { 0x090b, "set debug trace", MM_SIT_BOOT_PHASE_BOOT,
       { 0, 0 }, MM_SIT_BOOT_SUB_NONE, MM_SIT_BOOT_STACKS_PRIMARY, 1, cfg_set_debug_trace },
+
+    /*
+     * Before the radio, which is where stock's first one lands; see
+     * cfg_allow_data. The count is deliberately not stock's three -- one
+     * capture does not pin a count, and this file's rule is to state only the
+     * ones that were identical in all of them. What is reproduced is the
+     * placement: once with the radio off and once with it on, below.
+     */
+    { 0x0710, "allow data", MM_SIT_BOOT_PHASE_BOOT,
+      { 0, 0 }, MM_SIT_BOOT_SUB_NONE, MM_SIT_BOOT_STACKS_ALL, 1, cfg_allow_data },
 
     /* primary stack only in 5/5 captures */
     { 0x0404, "send sgc value", MM_SIT_BOOT_PHASE_RADIO,
@@ -300,6 +355,10 @@ static const MMSitBootRequest boot_requests[] = {
     /* query; answers {"mode":0} */
     { 0x0761, "get nr mode", MM_SIT_BOOT_PHASE_RADIO,
       { 0, 0 }, MM_SIT_BOOT_SUB_NONE, MM_SIT_BOOT_STACKS_ALL, 0, NULL },
+
+    /* The second placement; see cfg_allow_data. */
+    { 0x0710, "allow data", MM_SIT_BOOT_PHASE_RADIO,
+      { 0, 0 }, MM_SIT_BOOT_SUB_NONE, MM_SIT_BOOT_STACKS_ALL, 1, cfg_allow_data },
 
     /* <stack><enabled> */
     { 0x0625, "set mobile data state", MM_SIT_BOOT_PHASE_RADIO,

@@ -3736,6 +3736,38 @@ test_boot_repeat_counts (void)
     }
 }
 
+/*
+ * ALLOW_DATA: one flag byte, both stacks, once with the radio off and once
+ * with it on. BuildAllowData() writes a single byte at frame+0x0c and stock
+ * sends 1, so a wider payload or a missing placement is a bug, not a choice.
+ */
+static void
+test_boot_allow_data (void)
+{
+    const MMSitBootRequest *table;
+    gsize                   n_table = 0, i;
+    gboolean                boot = FALSE, radio = FALSE;
+
+    table = mm_sit_boot_requests (&n_table);
+    for (i = 0; i < n_table; i++) {
+        if (table[i].id != 0x0710)
+            continue;
+        g_assert_cmpuint (table[i].len, ==, 1);
+        g_assert_nonnull (table[i].payload);
+        g_assert_cmpuint (table[i].payload[0], ==, 0x01);
+        g_assert_cmpuint (table[i].sub, ==, MM_SIT_BOOT_SUB_NONE);
+        g_assert_cmpuint (table[i].stacks, ==, MM_SIT_BOOT_STACKS_ALL);
+        if (table[i].phase == MM_SIT_BOOT_PHASE_BOOT)
+            boot = TRUE;
+        else if (table[i].phase == MM_SIT_BOOT_PHASE_RADIO)
+            radio = TRUE;
+        else
+            g_assert_not_reached ();
+    }
+    g_assert_true (boot);
+    g_assert_true (radio);
+}
+
 /* Every entry says what it configures; an unnamed one is a replay again. */
 static void
 test_boot_requests_are_named (void)
@@ -3801,6 +3833,7 @@ main (int argc,
     g_test_add_func ("/MM/sit/boot/cell-broadcast-is-derived", test_boot_cell_broadcast_is_derived);
     g_test_add_func ("/MM/sit/boot/primary-only-requests", test_boot_primary_only_requests);
     g_test_add_func ("/MM/sit/boot/repeat-counts", test_boot_repeat_counts);
+    g_test_add_func ("/MM/sit/boot/allow-data", test_boot_allow_data);
     g_test_add_func ("/MM/sit/boot/requests-are-named", test_boot_requests_are_named);
     g_test_add_func ("/MM/sit/port/command-and-indication", test_port_command_and_indication);
     g_test_add_func ("/MM/sit/port/stale-response", test_port_drops_a_stale_response);
