@@ -75,6 +75,9 @@ struct _MMSitClientPrivate {
      */
     gchar               *attach_apn;
     MMSitPdpType         attach_pdp;
+    /* The carrier's roaming protocol for the attach; see
+     * mm_sit_request_new_set_initial_attach_apn_roaming(). */
+    MMSitPdpType         attach_roaming_pdp;
     guint8               attach_pcscf;
     MMSitAuthType        attach_auth_type;
     gchar               *attach_auth_user;
@@ -3730,6 +3733,10 @@ connect_build_request (MMSitClient   *self,
     case CONNECT_STEP_DATA_PROFILE:
         return mm_sit_request_new_set_data_profile (mm_sit_client_next_token (self), ctx->apn, ctx->pdp, ctx->apn_types, ctx->bearers, &ctx->auth, error);
     case CONNECT_STEP_ATTACH_APN:
+        /* The bearer's own APN, not the carrier's attach entry, so there is no
+         * roaming column to read: the plain form's IPv4 at @0xf8 is what this
+         * has always sent. The step is skipped outright once a CP coordinator
+         * exists, which is the usual case. */
         return mm_sit_request_new_set_initial_attach_apn (mm_sit_client_next_token (self), ctx->apn, ctx->pdp, &ctx->auth, error);
     case CONNECT_STEP_CONFIG_0900:
         return mm_sit_request_new (0x0900, mm_sit_client_next_token (self), reserved, sizeof (reserved), error);
@@ -4494,9 +4501,10 @@ mm_sit_client_setup_data_call (MMSitClient        *self,
         attach_auth.password = self->priv->attach_auth_password;
 
         self->priv->attach_reasserted = TRUE;
-        reattach = mm_sit_request_new_set_initial_attach_apn_for_stack (
+        reattach = mm_sit_request_new_set_initial_attach_apn_roaming (
             mm_sit_client_next_token (self), self->priv->stack, self->priv->attach_apn,
-            self->priv->attach_pdp, self->priv->attach_pcscf, &attach_auth, &error);
+            self->priv->attach_pdp, self->priv->attach_roaming_pdp,
+            self->priv->attach_pcscf, &attach_auth, &error);
         if (reattach) {
             mm_obj_dbg (self->priv->port,
                         "re-asserting the attach APN '%s' before the context for '%s'",
@@ -5385,6 +5393,7 @@ void
 mm_sit_client_set_initial_attach_apn (MMSitClient        *self,
                                       const gchar        *apn,
                                       MMSitPdpType        pdp,
+                                      MMSitPdpType        roaming_pdp,
                                       guint8              pcscf,
                                       const MMSitApnAuth *auth,
                                       GCancellable       *cancellable,
@@ -5401,14 +5410,16 @@ mm_sit_client_set_initial_attach_apn (MMSitClient        *self,
     g_free (self->priv->attach_auth_password);
     self->priv->attach_apn = g_strdup (apn);
     self->priv->attach_pdp = pdp;
+    self->priv->attach_roaming_pdp = roaming_pdp;
     self->priv->attach_pcscf = pcscf;
     self->priv->attach_auth_type = auth ? auth->auth : MM_SIT_AUTH_TYPE_NONE;
     self->priv->attach_auth_user = auth ? g_strdup (auth->user) : NULL;
     self->priv->attach_auth_password = auth ? g_strdup (auth->password) : NULL;
     self->priv->attach_reasserted = FALSE;
 
-    request = mm_sit_request_new_set_initial_attach_apn_for_stack (
-        mm_sit_client_next_token (self), self->priv->stack, apn, pdp, pcscf, auth, &error);
+    request = mm_sit_request_new_set_initial_attach_apn_roaming (
+        mm_sit_client_next_token (self), self->priv->stack, apn, pdp, roaming_pdp,
+        pcscf, auth, &error);
     if (!request) {
         GTask *task = g_task_new (self, cancellable, callback, user_data);
 

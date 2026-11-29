@@ -1037,11 +1037,19 @@ set_initial_eps_bearer_settings_finish (MMIfaceModem3gpp  *self,
 static const gchar *
 attach_apn_resolve (MMBroadbandModemSamsungSit *self,
                     MMSitPdpType               *out_pdp,
+                    MMSitPdpType               *out_roaming,
                     MMSitApnAuth               *out_auth)
 {
     const MMSitApn *entry;
 
     memset (out_auth, 0, sizeof (*out_auth));
+    /*
+     * @0xf8 of the attach. IPv4 is what this used to send unconditionally, so
+     * it stays the answer wherever the carrier record cannot supply one -- a
+     * SIM whose carrier ships no APN list, or a profile the user configured,
+     * which names one protocol and no roaming counterpart.
+     */
+    *out_roaming = MM_SIT_PDP_TYPE_IPV4;
 
     if (self->priv->initial_eps_bearer_settings) {
         MMBearerProperties *properties = self->priv->initial_eps_bearer_settings;
@@ -1091,6 +1099,7 @@ attach_apn_resolve (MMBroadbandModemSamsungSit *self,
         entry = mm_sit_carrier_apns_find (self->priv->boot_apns, MM_SIT_APN_TYPE_IMS);
         if (entry) {
             *out_pdp = MM_SIT_PDP_TYPE_IPV4V6;
+            *out_roaming = (MMSitPdpType) entry->roaming;
             return entry->apn;
         }
     }
@@ -1100,6 +1109,8 @@ attach_apn_resolve (MMBroadbandModemSamsungSit *self,
         entry = mm_sit_carrier_apns_find (self->priv->boot_apns, MM_SIT_APN_TYPE_DEFAULT);
 
     *out_pdp = entry ? (MMSitPdpType) entry->protocol : MM_SIT_PDP_TYPE_IPV4V6;
+    if (entry)
+        *out_roaming = (MMSitPdpType) entry->roaming;
     return entry ? entry->apn : "";
 }
 
@@ -1184,6 +1195,7 @@ ims_pdn_refused (MMSitIms                   *ims,
 {
     MMSitApnAuth  auth;
     MMSitPdpType  pdp;
+    MMSitPdpType  roaming;
     const gchar  *apn;
     MMSitClient  *client;
     GTask        *task;
@@ -1273,10 +1285,11 @@ ims_pdn_refused (MMSitIms                   *ims,
     if (!client)
         return;
 
-    apn = attach_apn_resolve (self, &pdp, &auth);
+    apn = attach_apn_resolve (self, &pdp, &roaming, &auth);
     mm_obj_info (self, "the CP refused the IMS PDN (cause %u); attaching on '%s' instead",
                  cause, apn);
-    mm_sit_client_set_initial_attach_apn (client, apn, pdp, attach_pcscf_request (self),
+    mm_sit_client_set_initial_attach_apn (client, apn, pdp, roaming,
+                                          attach_pcscf_request (self),
                                           &auth, NULL, NULL, NULL);
 
     /*
@@ -1334,6 +1347,7 @@ data_pdn_refused (MMSitClient                *client,
 {
     MMSitApnAuth  auth;
     MMSitPdpType  pdp;
+    MMSitPdpType  roaming;
     const gchar  *apn;
     GTask        *task;
 
@@ -1372,7 +1386,7 @@ data_pdn_refused (MMSitClient                *client,
     self->priv->attach_ims_fallback = FALSE;
     self->priv->attach_data_wins = TRUE;
 
-    apn = attach_apn_resolve (self, &pdp, &auth);
+    apn = attach_apn_resolve (self, &pdp, &roaming, &auth);
     mm_obj_info (self, "a data PDN was refused (cause %u) while attached on the IMS APN; "
                  "going back to '%s' so data works, at the cost of VoLTE on this SIM",
                  cause, apn);
@@ -1449,8 +1463,11 @@ set_initial_eps_bearer_settings (MMIfaceModem3gpp    *_self,
 
     g_task_set_task_data (task, g_object_ref (properties), g_object_unref);
 
+    /* A configured profile names one protocol and no roaming counterpart, so
+     * @0xf8 keeps the IPv4 it has always carried; see attach_apn_resolve(). */
     mm_sit_client_set_initial_attach_apn (client, apn,
                                           mm_sit_pdp_type_from_ip_family (mm_bearer_properties_get_ip_type (properties)),
+                                          MM_SIT_PDP_TYPE_IPV4,
                                           attach_pcscf_request (self),
                                           &auth,
                                           NULL,
@@ -1648,14 +1665,15 @@ handle_registration_failed (MMBroadbandModemSamsungSit *self,
         MMSitClient  *client = mm_broadband_modem_samsung_sit_peek_client (self, NULL);
         MMSitApnAuth  auth;
         MMSitPdpType  pdp;
+        MMSitPdpType  roaming;
         const gchar  *apn;
 
         /* Without a configured profile this still has the carrier's own entry
          * to fall back on, which is the whole point of not needing one. */
-        apn = attach_apn_resolve (self, &pdp, &auth);
+        apn = attach_apn_resolve (self, &pdp, &roaming, &auth);
         if (client) {
             mm_obj_dbg (self, "re-applying attach APN '%s' after the last attach retry", apn);
-            mm_sit_client_set_initial_attach_apn (client, apn, pdp,
+            mm_sit_client_set_initial_attach_apn (client, apn, pdp, roaming,
                                                   attach_pcscf_request (self),
                                                   &auth, NULL, NULL, NULL);
         }
@@ -4296,6 +4314,7 @@ apply_attach_apn (GTask *task)
     MMSitClient                *client;
     MMSitApnAuth                auth;
     MMSitPdpType                pdp;
+    MMSitPdpType                roaming;
     const gchar                *apn;
 
     /*
@@ -4332,10 +4351,11 @@ apply_attach_apn (GTask *task)
         return;
     }
 
-    apn = attach_apn_resolve (self, &pdp, &auth);
+    apn = attach_apn_resolve (self, &pdp, &roaming, &auth);
     mm_obj_dbg (self, "applying attach APN '%s' (pdp %u) before radio-on",
                 apn, (guint) pdp);
-    mm_sit_client_set_initial_attach_apn (client, apn, pdp, attach_pcscf_request (self), &auth, NULL,
+    mm_sit_client_set_initial_attach_apn (client, apn, pdp, roaming,
+                                          attach_pcscf_request (self), &auth, NULL,
                                           (GAsyncReadyCallback) default_attach_apn_ready,
                                           task);
 }

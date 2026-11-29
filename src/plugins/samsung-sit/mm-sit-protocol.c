@@ -596,6 +596,29 @@ mm_sit_request_new_set_initial_attach_apn_for_stack (guint16      token,
 }
 
 GByteArray *
+mm_sit_request_new_set_initial_attach_apn_roaming (guint16      token,
+                                                   guint8       stack,
+                                                   const gchar *apn,
+                                                   MMSitPdpType pdp,
+                                                   MMSitPdpType roaming_pdp,
+                                                   guint8       pcscf,
+                                                   const MMSitApnAuth *auth,
+                                                   GError     **error)
+{
+    guint8          *buffer = NULL;
+    gsize            len = 0;
+    SamsungSitApnAuth ffi;
+    SamsungSitStatus status;
+
+    status = samsung_sit_build_set_initial_attach_apn_roaming (token, stack, apn,
+                                                               (SamsungSitPdpType) pdp,
+                                                               (SamsungSitPdpType) roaming_pdp,
+                                                               pcscf, ffi_auth (auth, &ffi),
+                                                               &buffer, &len);
+    return finish_build (status, buffer, len, error);
+}
+
+GByteArray *
 mm_sit_request_new_setup_data_call (guint16      token,
                                     guint8       cid,
                                     const gchar *apn,

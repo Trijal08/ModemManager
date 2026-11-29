@@ -756,6 +756,21 @@ GByteArray *mm_sit_request_new_set_initial_attach_apn_for_stack
                                                        const gchar *apn, MMSitPdpType pdp,
                                                        guint8 pcscf,
                                                        const MMSitApnAuth *auth, GError **error);
+/*
+ * As above, with the carrier's roaming protocol named separately for @0xf8.
+ *
+ * The form above sends IPv4 there whatever the home protocol is. Stock sends
+ * the carrier record's own roaming column: tokay/AT&T attaches 'enhancedphone'
+ * pdp 3 roaming 3, komodo/Telus 'sp.telus.com' pdp 3 roaming 1, komodo/Fizz
+ * 'mobile.bm' pdp 1 roaming 1. Two of three being IPv4 is what let a constant
+ * look like a rule.
+ */
+GByteArray *mm_sit_request_new_set_initial_attach_apn_roaming
+                                                      (guint16 token, guint8 stack,
+                                                       const gchar *apn, MMSitPdpType pdp,
+                                                       MMSitPdpType roaming_pdp,
+                                                       guint8 pcscf,
+                                                       const MMSitApnAuth *auth, GError **error);
 GByteArray *mm_sit_request_new_device_info            (guint16                token,
                                                        const gchar           *model,
                                                        const gchar           *build,
