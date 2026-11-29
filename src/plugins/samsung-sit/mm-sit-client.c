@@ -1662,10 +1662,14 @@ get_registration_operator_ready (MMSitClient *self,
 
     response = mm_sit_client_command_finish (self, res, &error);
     if (response && mm_sit_message_parse_operator (response, &operator_info, &error)) {
-        mm_obj_dbg (self->priv->port, "registration check: reg state %u (registered %s), rat %u, serving plmn '%s'",
+        mm_obj_dbg (self->priv->port, "registration check: reg state %u (registered %s), rat %u, "
+                    "reject cause %u, vops %s, serving plmn '%s'",
                     registration->state,
                     registration->registered ? "yes" : "no",
                     registration->radio_technology,
+                    registration->reject_cause,
+                    registration->vops_support == MM_SIT_VOPS_SUPPORT_SUPPORTED ? "yes" :
+                    (registration->vops_support == MM_SIT_VOPS_SUPPORT_UNSUPPORTED ? "no" : "unknown"),
                     operator_info.plmn);
 
     } else {

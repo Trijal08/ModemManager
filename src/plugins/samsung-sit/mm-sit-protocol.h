@@ -415,6 +415,15 @@ typedef struct {
      */
     guint32  tac;
     guint32  cell_id;
+    /*
+     * The network's reject cause for this registration, 0 when it has not
+     * refused anything. Both adapters read it from the same byte, one past the
+     * state: ProtocolNetVoiceRegStateAdapter::GetRejectCause() @0x4abd0 and
+     * ProtocolNetDataRegStateAdapter::GetRejectCause() @0x4b1d0 each load the
+     * frame's byte 13 (and each gates on its own message id at byte 2, which is
+     * what pins the base to the frame rather than the payload).
+     */
+    guint8   reject_cause;
 } MMSitRegistration;
 
 /* Reported for a cause the CP says it does not have. */

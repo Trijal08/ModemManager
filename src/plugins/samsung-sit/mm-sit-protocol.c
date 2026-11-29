@@ -1575,6 +1575,7 @@ mm_sit_message_parse_carrier_sim_info (const MMSitMessage  *message,
  * values appear at these offsets in both registration responses from the same
  * stack, and nowhere else in them.
  */
+#define REG_REJECT_CAUSE    13
 #define REG_TAC_VOICE       24
 #define REG_TAC_DATA        25
 #define REG_CI_FROM_TAC      8
@@ -1622,6 +1623,11 @@ mm_sit_message_parse_registration (const MMSitMessage *message,
         out_registration->dcnr_restricted = (data[REG_DCNR_RESTRICTED] == 1);
         out_registration->nr_available    = (data[REG_NR_AVAILABLE] == 1);
     }
+
+    /* One past the state byte; see MMSitRegistration.reject_cause. */
+    out_registration->reject_cause = 0;
+    if (data && len > REG_REJECT_CAUSE)
+        out_registration->reject_cause = data[REG_REJECT_CAUSE];
 
     out_registration->tac     = 0;
     out_registration->cell_id = 0;
