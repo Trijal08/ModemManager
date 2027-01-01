@@ -92,6 +92,9 @@ struct _MMSitClientPrivate {
      * for it; see mm_sit_client_boot_sequence_done().
      */
     gboolean             boot_sequence_done;
+    /* The generations the user allowed, all FALSE until there is a choice.
+     * Not stored anywhere else, so the choice ends with this client. */
+    MMSitNetworkGenerations allowed_generations;
     /* The struct versions the CP announced when answering 0x0922, and whether
      * it has answered yet. Every field reads "supported" until it has, so a CP
      * that never got the question is never blocked on its answer. */
@@ -4193,6 +4196,16 @@ mm_sit_client_build_boot_request (MMSitClient              *self,
     gsize              payload_len = req->len;
     gsize              len;
 
+    /* The table has the default and is sent at every power-up, so it must not
+     * replace what the user chose. */
+    if (req->id == MM_SIT_MESSAGE_SET_ALLOWED_NETWORK_TYPE_BITMAP) {
+        const MMSitNetworkGenerations *allowed = &self->priv->allowed_generations;
+
+        if (allowed->gsm || allowed->umts || allowed->lte || allowed->nr)
+            return mm_sit_request_new_set_allowed_network_types (mm_sit_client_next_token (self),
+                                                                 allowed, error);
+    }
+
     /* A request whose payload is derived rather than stated. */
     if (req->sub == MM_SIT_BOOT_SUB_BUILD) {
         built = mm_sit_boot_build_payload (req, mccmnc, &payload_len);
@@ -5499,6 +5512,29 @@ mm_sit_client_set_data_profile_finish (MMSitClient  *self,
     return g_task_propagate_boolean (G_TASK (res), error);
 }
 
+static void
+set_allowed_network_types_ready (MMSitClient  *self,
+                                 GAsyncResult *res,
+                                 GTask        *task)
+{
+    g_autoptr(MMSitMessage)  response = NULL;
+    MMSitNetworkGenerations *generations;
+    GError                  *error = NULL;
+
+    response = mm_sit_client_command_finish (self, res, &error);
+    if (response && message_check_success (response, &error)) {
+        generations = g_task_get_task_data (task);
+        self->priv->allowed_generations = *generations;
+        g_task_return_boolean (task, TRUE);
+    } else
+        g_task_return_error (task, error);
+    g_object_unref (task);
+}
+
+/*
+ * Set what the user chose. Every later power-up sends it again in place of the
+ * default, see mm_sit_client_build_boot_request().
+ */
 void
 mm_sit_client_set_allowed_network_types (MMSitClient                   *self,
                                          const MMSitNetworkGenerations *generations,
@@ -5507,17 +5543,19 @@ mm_sit_client_set_allowed_network_types (MMSitClient                   *self,
                                          gpointer                       user_data)
 {
     g_autoptr(GByteArray) request = NULL;
-    g_autoptr(GError)     error = NULL;
+    GError               *error = NULL;
+    GTask                *task;
 
+    task = g_task_new (self, cancellable, callback, user_data);
     request = mm_sit_request_new_set_allowed_network_types (mm_sit_client_next_token (self), generations, &error);
     if (!request) {
-        GTask *task = g_task_new (self, cancellable, callback, user_data);
-
-        g_task_return_error (task, g_steal_pointer (&error));
+        g_task_return_error (task, error);
         g_object_unref (task);
         return;
     }
-    run_checked_command (self, request, 10, cancellable, callback, user_data);
+    g_task_set_task_data (task, g_memdup2 (generations, sizeof (*generations)), g_free);
+    mm_sit_client_command (self, request, 10, cancellable,
+                           (GAsyncReadyCallback) set_allowed_network_types_ready, task);
 }
 
 gboolean

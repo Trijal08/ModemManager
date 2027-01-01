@@ -22,11 +22,13 @@
  * A sixth capture, tokay's own Android on AT&T, was diffed against those five
  * on 2026-11-29. It agrees on every id present in both but one -- see
  * cfg_allow_data -- and disagrees on one payload: it sends the allowed-network
- * bitmap as 0x000403fe where komodo sends the 0x000401f8 that
- * cfg_set_allowed_network_type_bitmap states. That value comes from Android's
- * carrier configuration, so it is a carrier's and not a device's; it is left
- * alone because nothing here can derive it yet, and because the mask is wide
- * enough to find the serving cell either way -- tokay reports LTE with it.
+ * bitmap as 0x000403fe where komodo sends 0x000401f8. That value comes from
+ * Android's carrier configuration, so it is a carrier's and not a device's.
+ * komodo's leaves out GSM, and then a network that sends calls to 2G when there
+ * is no VoLTE cannot connect them. So this sends the wider one, which is also
+ * rild's default. mm_sit_client_build_boot_request() sends what the user chose
+ * instead, for as long as the client exists. After a restart of ModemManager it
+ * is the default again.
  *
  * Copyright (C) 2026 Trijal Saha
  */
@@ -106,7 +108,7 @@ static const guint8 cfg_set_signal_report_criteria_12[55] = { 0xb8, 0x0b, 0x00, 
 static const guint8 cfg_set_signal_report_criteria_13[55] = { 0xb8, 0x0b, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x05, 0x00 };
 static const guint8 cfg_set_signal_report_criteria_14[55] = { 0xb8, 0x0b, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x04, 0x80, 0xff, 0xff, 0xff, 0x8a, 0xff, 0xff, 0xff, 0x94, 0xff, 0xff, 0xff, 0x9e, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x06, 0x01 };
 static const guint8 cfg_set_vonr_capa[4] = { 0x01, 0x00, 0x00, 0x00 };
-static const guint8 cfg_set_allowed_network_type_bitmap[4] = { 0xf8, 0x01, 0x04, 0x00 };
+static const guint8 cfg_set_allowed_network_type_bitmap[4] = { 0xfe, 0x03, 0x04, 0x00 };
 static const guint8 cfg_sit_set_gps_supl_ni_ready[2] = { 0x6b, 0x1c };
 static const guint8 cfg_set_fast_dormancy_info[4] = { 0x0a, 0x0a, 0x0a, 0x0a };
 /*
@@ -400,7 +402,7 @@ static const MMSitBootRequest boot_requests[] = {
     { 0x0755, "get nr sa mode", MM_SIT_BOOT_PHASE_RADIO,
       { 2, 2 }, MM_SIT_BOOT_SUB_NONE, MM_SIT_BOOT_STACKS_ALL, 0, NULL },
 
-    /* RAT mask 0x000401f8 */
+    /* RAT mask 0x000403fe, all generations */
     { 0x074f, "set allowed network type bitmap", MM_SIT_BOOT_PHASE_RADIO,
       { 3, 3 }, MM_SIT_BOOT_SUB_NONE, MM_SIT_BOOT_STACKS_ALL, 4, cfg_set_allowed_network_type_bitmap },
 

@@ -68,6 +68,8 @@ typedef enum {
     /* Empty poke: the CP never pushes call state, it just tells the AP to
      * re-read GET_CALL_LIST. */
     MM_SIT_MESSAGE_CALL_STATE_CHANGED         = 0x0009,
+    /* An incoming 2G or 3G call. The list says who is calling. */
+    MM_SIT_MESSAGE_CALL_RING                  = 0x000a,
     /* AIMS -- a different protocol sharing this id space; see samsung-aims. */
     MM_SIT_MESSAGE_AIMS_CALL_RING             = 0x0d01,
     MM_SIT_MESSAGE_AIMS_CALL_STATUS           = 0x0d04,

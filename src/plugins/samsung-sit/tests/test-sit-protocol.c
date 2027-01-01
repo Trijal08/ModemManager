@@ -2807,6 +2807,111 @@ reply_request (gint fd, guint16 expected, guint8 *response, gsize response_len)
     g_assert_true (write_all (fd, response, response_len));
 }
 
+static void
+assert_boot_networks (MMSitClient *client, guint32 bitmap)
+{
+    const MMSitBootRequest *table;
+    gsize                   n_table = 0, i;
+    guint8                  expected[4];
+    guint                   found = 0;
+
+    set_le32 (expected, bitmap);
+    table = mm_sit_boot_requests (&n_table);
+    for (i = 0; i < n_table; i++) {
+        g_autoptr(GByteArray) request = NULL;
+        g_autoptr(GError)     error = NULL;
+
+        if (table[i].id != MM_SIT_MESSAGE_SET_ALLOWED_NETWORK_TYPE_BITMAP)
+            continue;
+        found++;
+        request = mm_sit_client_build_boot_request (client, &table[i], NULL, &error);
+        g_assert_no_error (error);
+        g_assert_nonnull (request);
+        g_assert_cmpuint (request->len, ==, 16);
+        g_assert_cmpmem (request->data + 12, 4, expected, sizeof (expected));
+    }
+    g_assert_cmpuint (found, ==, 1);
+}
+
+static gpointer
+client_allowed_networks_peer (ClientTestContext *ctx)
+{
+    guint8 refused[12] = { [10] = 2 };
+    guint8 accepted[12] = { 0 };
+
+    reply_request (ctx->peer_fd, MM_SIT_MESSAGE_SET_ALLOWED_NETWORK_TYPE_BITMAP,
+                   refused, sizeof (refused));
+    reply_request (ctx->peer_fd, MM_SIT_MESSAGE_SET_ALLOWED_NETWORK_TYPE_BITMAP,
+                   accepted, sizeof (accepted));
+    return NULL;
+}
+
+static void
+client_allowed_networks_ready (MMSitClient *client, GAsyncResult *res, ClientTestContext *ctx)
+{
+    ctx->completed = mm_sit_client_set_allowed_network_types_finish (client, res, &ctx->error);
+    g_main_loop_quit (ctx->loop);
+}
+
+/* Every power-up sends the list of allowed networks. It has all generations
+ * until the user chose, and then only what the user chose: 2G that was switched
+ * off must not come back. A choice the CP refused does not count. */
+static void
+test_client_allowed_networks (void)
+{
+    const MMSitNetworkGenerations without_2g = { .umts = TRUE, .lte = TRUE, .nr = TRUE };
+    ClientTestContext             ctx = { 0 };
+    gint                          sockets[2];
+    guint                         i;
+    g_autoptr(GThread)            peer = NULL;
+    g_autoptr(MMPortSerialSit)    port = NULL;
+    g_autoptr(MMSitClient)        client = NULL;
+    g_autoptr(GError)             error = NULL;
+
+    g_assert_cmpint (socketpair (AF_UNIX, SOCK_STREAM, 0, sockets), ==, 0);
+    ctx.peer_fd = sockets[1];
+    ctx.loop = g_main_loop_new (NULL, FALSE);
+    port = MM_PORT_SERIAL_SIT (g_object_new (MM_TYPE_PORT_SERIAL_SIT,
+                                             MM_PORT_DEVICE, "test-sit-allowed-networks",
+                                             MM_PORT_SUBSYS, MM_PORT_SUBSYS_WWAN,
+                                             MM_PORT_TYPE, MM_PORT_TYPE_SIT,
+                                             MM_PORT_SERIAL_FD, sockets[0],
+                                             NULL));
+    client = mm_sit_client_new_from_port (port);
+    g_assert_true (mm_sit_client_open (client, &error));
+    g_assert_no_error (error);
+    assert_boot_networks (client, 0x000403fe);
+
+    peer = g_thread_new ("sit-allowed-networks-peer",
+                         (GThreadFunc) client_allowed_networks_peer, &ctx);
+    for (i = 0; i < 2; i++) {
+        guint timeout_id;
+
+        mm_sit_client_set_allowed_network_types (client, &without_2g, NULL,
+                                                 (GAsyncReadyCallback) client_allowed_networks_ready,
+                                                 &ctx);
+        timeout_id = g_timeout_add_seconds (5, (GSourceFunc) client_test_timeout, &ctx);
+        g_main_loop_run (ctx.loop);
+        g_assert_false (ctx.timed_out);
+        g_source_remove (timeout_id);
+
+        if (i == 0) {
+            g_assert_error (ctx.error, G_IO_ERROR, G_IO_ERROR_FAILED);
+            g_clear_error (&ctx.error);
+            assert_boot_networks (client, 0x000403fe);
+        } else {
+            g_assert_no_error (ctx.error);
+            g_assert_true (ctx.completed);
+            assert_boot_networks (client, 0x000401f8);
+        }
+    }
+    g_thread_join (g_steal_pointer (&peer));
+
+    mm_sit_client_close (client);
+    close (ctx.peer_fd);
+    g_main_loop_unref (ctx.loop);
+}
+
 static gpointer
 cp_prepare_peer (ClientTestContext *ctx)
 {
@@ -3855,6 +3960,7 @@ main (int argc,
     g_test_add_data_func ("/MM/sit/client/same-profile-after-empty", GUINT_TO_POINTER (1), test_client_radio_transition);
     g_test_add_func ("/MM/sit/client/radio-transition-refused", test_client_radio_transition_refused);
     g_test_add_func ("/MM/sit/client/boot-config", test_client_boot_config);
+    g_test_add_func ("/MM/sit/client/allowed-networks", test_client_allowed_networks);
     g_test_add_func ("/MM/sit/dsds/data-ownership", test_dsds_data_ownership);
     g_test_add_data_func ("/MM/sit/dsds/prepare-coalesced", NULL, test_cp_prepare_coalesced);
     g_test_add_data_func ("/MM/sit/dsds/prepare-add-mapping", GUINT_TO_POINTER (1), test_cp_prepare_coalesced);

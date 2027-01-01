@@ -514,9 +514,20 @@ update_ps_registration (MMBroadbandModemSamsungSit *self,
      */
     /* Install VoPS before publishing REGISTERED: its state notification may
      * start IMS immediately, even before the next signal/RAT indication.
+     *
+     * The radio can be registered while the modem is not enabled: it stays on
+     * when the modem is disabled, and it can attach before enabling is done.
+     * The next state change would stop an IMS started then, and the real start
+     * would have to wait for the provisioning floor. The core ignores such a
+     * registration too, and checks again once the modem is enabled.
      */
-    if (self->priv->ims)
-        mm_sit_ims_update_registration (self->priv->ims, registration);
+    if (self->priv->ims) {
+        MMModemState modem_state = MM_MODEM_STATE_UNKNOWN;
+
+        g_object_get (self, MM_IFACE_MODEM_STATE, &modem_state, NULL);
+        if (!registration->registered || modem_state >= MM_MODEM_STATE_ENABLED)
+            mm_sit_ims_update_registration (self->priv->ims, registration);
+    }
 
     if (self->priv->endc_available != registration->endc_available ||
         self->priv->dcnr_restricted != registration->dcnr_restricted) {
@@ -1939,10 +1950,13 @@ sit_indication (MMSitClient              *client,
     if (message->id == MM_SIT_MESSAGE_DATA_CALL_LIST_CHANGED)
         handle_data_call_list_changed (self, message);
 
-    if (message->id == MM_SIT_MESSAGE_CALL_STATE_CHANGED) {
+    /* CALL_RING announces an incoming 2G or 3G call. CALL_STATE_CHANGED cannot
+     * stand in for it, it may come only when the call is over. */
+    if (message->id == MM_SIT_MESSAGE_CALL_STATE_CHANGED ||
+        message->id == MM_SIT_MESSAGE_CALL_RING) {
         /* Empty poke -- the state is not in the indication, so re-read the
          * list and let the voice interface diff it against its call objects. */
-        mm_obj_dbg (self, "SIT call state changed; reloading call list");
+        mm_obj_dbg (self, "SIT call message 0x%04x; reloading call list", message->id);
         mm_iface_modem_voice_reload_all_calls (MM_IFACE_MODEM_VOICE (self), NULL, NULL);
     }
 
@@ -4036,6 +4050,29 @@ parity_ready (MMSitClient  *client,
 }
 
 static void
+power_up_modes_ready (MMIfaceModem *iface,
+                      GAsyncResult *res,
+                      GTask        *task)
+{
+    g_autoptr(MmGdbusModemSkeleton) skeleton = NULL;
+    g_autoptr(GError)               error = NULL;
+    MMModemMode                     allowed;
+    MMModemMode                     preferred;
+
+    if (!MM_IFACE_MODEM_GET_IFACE (iface)->load_current_modes_finish (iface, res, &allowed,
+                                                                      &preferred, &error))
+        mm_obj_warn (iface, "couldn't load the allowed modes after the power-up: %s", error->message);
+    else {
+        g_object_get (iface, MM_IFACE_MODEM_DBUS_SKELETON, &skeleton, NULL);
+        if (skeleton)
+            mm_gdbus_modem_set_current_modes (MM_GDBUS_MODEM (skeleton),
+                                              g_variant_new ("(uu)", allowed, preferred));
+    }
+    g_task_return_boolean (task, TRUE);
+    g_object_unref (task);
+}
+
+static void
 parity_step (GTask *task, MMSitBootPhase phase)
 {
     MMBroadbandModemSamsungSit *self = MM_BROADBAND_MODEM_SAMSUNG_SIT (g_task_get_source_object (task));
@@ -4078,8 +4115,12 @@ parity_step (GTask *task, MMSitBootPhase phase)
             if (self->priv->ims)
                 mm_sit_ims_reevaluate (self->priv->ims);
             arm_search_watchdog (self);
-            g_task_return_boolean (task, TRUE);
-            g_object_unref (task);
+            /* The sequence set the allowed modes, and the core loaded them
+             * before that. It would show the old ones, and do nothing when the
+             * user chooses those again. */
+            MM_IFACE_MODEM_GET_IFACE (self)->load_current_modes (MM_IFACE_MODEM (self),
+                                                                 (GAsyncReadyCallback) power_up_modes_ready,
+                                                                 task);
         }
         return;
     }
@@ -6571,9 +6612,9 @@ modem_time_load_network_timezone (MMIfaceModemTime    *iface,
  *
  * The CS call group is native SIT (0x00xx), completely independent of the
  * AIMS/IMS group: DIAL/ANSWER/HANGUP are typed requests and GET_CALL_LIST is
- * the poll.  The CP does not push call state; it pokes an empty
- * CALL_STATE_CHANGED indication and the AP re-reads the list, which is the
- * classic RIL pattern and maps directly onto load_call_list.
+ * the poll.  The CP does not push call state; it sends CALL_RING for a new
+ * incoming call and CALL_STATE_CHANGED for a change, and the AP re-reads the
+ * list, which is the classic RIL pattern and maps directly onto load_call_list.
  *
  * In-call audio is deliberately absent here.  The media is a modem <-> AoC
  * DMA that never reaches the AP, so there is no audio channel for MM to
@@ -6638,8 +6679,8 @@ modem_voice_check_support (MMIfaceModemVoice   *self,
     /*
      * And no call-list polling. The generic interface polls GET_CALL_LIST on a
      * timer unless told the modem reports call state on its own, and the CP
-     * does: CALL_STATE_CHANGED arrives unsolicited and
-     * mm_iface_modem_voice_reload_all_calls() already runs from it.
+     * does: CALL_RING and CALL_STATE_CHANGED arrive unsolicited and
+     * mm_iface_modem_voice_reload_all_calls() already runs from both.
      *
      * The AT path that would normally decide this never runs here, because it
      * hangs off the +CLCC probe in the check_support we are replacing, so the
